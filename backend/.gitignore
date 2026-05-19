@@ -1,0 +1,8 @@
+# backend workspace ignore rules
+node_modules/
+dist/
+storage/
+sqlite.db
+.env
+.env.local
+*.local
