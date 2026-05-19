@@ -1,0 +1,30 @@
+{
+  "name": "wisefinance-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "main-website",
+    "cms-panel",
+    "backend"
+  ],
+  "scripts": {
+    "dev": "bun --filter \"*\" dev",
+    "dev:web": "bun --filter \"main-website\" dev",
+    "dev:cms": "bun --filter \"cms-panel\" dev",
+    "dev:api": "bun --filter \"backend\" dev",
+    "db:generate": "bun --filter \"backend\" db:generate",
+    "db:migrate": "bun --filter \"backend\" db:migrate",
+    "db:seed": "bun --filter \"backend\" db:seed",
+    "build": "bun --filter \"*\" build"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.5"
+  },
+  "dependencies": {
+    "@streamdown/cjk": "^1.0.3",
+    "@streamdown/code": "^1.1.1",
+    "@streamdown/math": "^1.0.2",
+    "@streamdown/mermaid": "^1.0.2",
+    "streamdown": "^2.5.0"
+  }
+}

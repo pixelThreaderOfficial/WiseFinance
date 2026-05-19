@@ -34,3 +34,20 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# database & local uploads storage
+backend/storage/
+backend/sqlite.db
+sqlite.db
+
+# workspace distribution builds
+backend/dist/
+main-website/dist/
+cms-panel/dist/
+
+# IDE files
+.idea/
+.vscode/
+.env.local
+.env
+*.local
