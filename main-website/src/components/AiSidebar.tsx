@@ -6,7 +6,9 @@ import {
   Trash2, 
   Plus, 
   FileText, 
-  Sparkles
+  Sparkles,
+  Monitor,
+  X
 } from 'lucide-react';
 
 import { StreamdownRenderer } from './StreamdownRenderer.js';
@@ -35,7 +37,12 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({ activeDocumentId, onSelect
 
   const [input, setInput] = useState('');
   const [useActiveDoc, setUseActiveDoc] = useState(true);
+  const [attachments, setAttachments] = useState<{ id: string; name: string; type: string; url: string; uploading: boolean }[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+  
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     fetchSessions();
@@ -47,15 +54,190 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({ activeDocumentId, onSelect
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, streamingMessageContent]);
 
+  // Textarea auto-growing as you type
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 128)}px`;
+    }
+  }, [input]);
+
+  const addFiles = async (fileList: File[] | FileList) => {
+    const filesArray = Array.from(fileList);
+    if (filesArray.length === 0) return;
+
+    const newAttachments = filesArray.map((file) => {
+      const id = Math.random().toString(36).substring(7);
+      return {
+        id,
+        name: file.name,
+        type: file.type,
+        url: URL.createObjectURL(file), // Temp local URL for quick previews
+        uploading: true,
+      };
+    });
+
+    setAttachments((prev) => [...prev, ...newAttachments]);
+
+    // Background upload each file
+    for (let i = 0; i < filesArray.length; i++) {
+      const file = filesArray[i];
+      const targetMetadata = newAttachments[i];
+      
+      const formData = new FormData();
+      formData.append('file', file);
+
+      try {
+        const response = await fetch('http://localhost:5000/api/assets/upload', {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (!response.ok) throw new Error('Upload failed');
+        const assetResult = await response.json();
+
+        // Update with permanent URL
+        setAttachments((prev) =>
+          prev.map((att) =>
+            att.id === targetMetadata.id
+              ? { ...att, url: `http://localhost:5000${assetResult.path}`, uploading: false }
+              : att
+          )
+        );
+      } catch (err) {
+        console.error('File upload failed:', err);
+        // Remove failed attachment
+        setAttachments((prev) => prev.filter((att) => att.id !== targetMetadata.id));
+      }
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => {
+      const target = prev.find((att) => att.id === id);
+      if (target?.url && target.url.startsWith('blob:')) {
+        URL.revokeObjectURL(target.url);
+      }
+      return prev.filter((att) => att.id !== id);
+    });
+  };
+
+  const handleScreenshotAttach = async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
+      alert('Screen capture API is not supported in this browser.');
+      return;
+    }
+    
+    let stream: MediaStream | null = null;
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: false,
+        video: true,
+      });
+
+      video.srcObject = stream;
+
+      await new Promise<void>((resolve, reject) => {
+        video.onloadedmetadata = () => resolve();
+        video.onerror = () => reject(new Error('Failed to load screen stream'));
+      });
+
+      await video.play();
+
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      if (!width || !height) return;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) return;
+
+      context.drawImage(video, 0, 0, width, height);
+      
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, 'image/png');
+      });
+      if (!blob) return;
+
+      const timestamp = new Date()
+        .toISOString()
+        .replace(/[:.]/g, '-')
+        .replace('T', '_')
+        .replace('Z', '');
+
+      const file = new File([blob], `screenshot-${timestamp}.png`, {
+        lastModified: Date.now(),
+        type: 'image/png',
+      });
+
+      addFiles([file]);
+    } catch (error: any) {
+      console.warn('Screenshot canceled:', error);
+    } finally {
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+      video.pause();
+      video.srcObject = null;
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].kind === 'file') {
+        const file = items[i].getAsFile();
+        if (file) files.push(file);
+      }
+    }
+
+    if (files.length > 0) {
+      e.preventDefault();
+      addFiles(files);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const form = textareaRef.current?.form;
+      if (form) {
+        form.requestSubmit();
+      }
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim() || !activeSessionId || streaming) return;
-
     const query = input.trim();
+    const activeFiles = attachments.filter((att) => !att.uploading);
+    
+    if ((!query && activeFiles.length === 0) || !activeSessionId || streaming) return;
+
     setInput('');
+    
+    // Construct final query with references in markdown
+    let finalContent = query;
+    if (activeFiles.length > 0) {
+      const links = activeFiles.map((att) => `[${att.name}](${att.url})`).join(', ');
+      finalContent += `\n\n*(Attached file(s): ${links})*`;
+    }
+
+    // Cleanup state
+    setAttachments([]);
+
     await sendMessage(
       activeSessionId, 
-      query, 
+      finalContent, 
       useActiveDoc ? activeDocumentId : null
     );
   };
@@ -217,22 +399,122 @@ export const AiSidebar: React.FC<AiSidebarProps> = ({ activeDocumentId, onSelect
           </label>
         )}
 
-        <form onSubmit={handleSubmit} className="flex gap-1.5">
-          <input
-            type="text"
-            placeholder={activeSessionId ? "Ask the AI assistant..." : "Create a chat session..."}
-            disabled={!activeSessionId || streaming}
-            className="flex-1 bg-zinc-900 border border-zinc-800 rounded-md px-2.5 py-1.5 text-xs text-zinc-300 placeholder-zinc-600 focus:outline-none focus:border-zinc-700 disabled:opacity-50"
+        {/* Hidden File input */}
+        <input 
+          type="file" 
+          ref={fileInputRef} 
+          onChange={(e) => {
+            if (e.target.files) addFiles(e.target.files);
+            e.target.value = '';
+          }} 
+          className="hidden" 
+          multiple
+        />
+
+        {/* Premium Composer Container */}
+        <form 
+          onSubmit={handleSubmit} 
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragOver(true);
+          }}
+          onDragLeave={() => setIsDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragOver(false);
+            if (e.dataTransfer?.files) addFiles(e.dataTransfer.files);
+          }}
+          className={`flex flex-col gap-2 p-2 bg-zinc-900 border rounded-lg transition-all ${
+            isDragOver 
+              ? 'border-indigo-500 ring-1 ring-indigo-500/20 bg-zinc-900/80' 
+              : 'border-zinc-800 focus-within:border-indigo-500/50 focus-within:ring-1 focus-within:ring-indigo-500/20'
+          }`}
+        >
+          {/* File Attachment Previews */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pb-1.5 border-b border-zinc-800/60 max-h-24 overflow-y-auto">
+              {attachments.map((att) => (
+                <div 
+                  key={att.id} 
+                  className="relative group flex items-center gap-1.5 p-1 bg-zinc-950 border border-zinc-850 rounded text-[10px] max-w-[130px] shrink-0"
+                >
+                  {att.type.startsWith('image/') ? (
+                    <img src={att.url} className="w-6 h-6 rounded object-cover shrink-0" />
+                  ) : (
+                    <div className="w-6 h-6 rounded bg-indigo-950/40 text-indigo-400 flex items-center justify-center shrink-0">
+                      <FileText size={12} />
+                    </div>
+                  )}
+                  <span className="truncate flex-1 pr-3 text-zinc-300 font-medium">
+                    {att.name}
+                  </span>
+                  {att.uploading ? (
+                    <div className="absolute right-1 top-1.5 w-1.5 h-1.5 border border-indigo-400 border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(att.id)}
+                      className="absolute top-0.5 right-0.5 p-0.5 text-zinc-500 hover:text-red-400 hover:bg-zinc-800 rounded transition-colors cursor-pointer"
+                    >
+                      <X size={8} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Message Textarea Input */}
+          <textarea
+            ref={textareaRef}
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            disabled={!activeSessionId || streaming}
+            placeholder={activeSessionId ? "Ask the AI assistant..." : "Select/create a chat session..."}
+            className="w-full bg-transparent border-0 p-0 text-xs text-zinc-200 placeholder-zinc-600 focus:outline-none focus:ring-0 resize-none max-h-32 min-h-[1.5rem] leading-relaxed"
           />
-          <button
-            type="submit"
-            disabled={!activeSessionId || !input.trim() || streaming}
-            className="p-2 bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-800 text-white disabled:text-zinc-500 rounded-md flex items-center justify-center cursor-pointer transition-colors shadow shrink-0"
-          >
-            <Send size={12} />
-          </button>
+
+          {/* Action Toolbar segment */}
+          <div className="flex items-center justify-between pt-1 border-t border-zinc-800/40 select-none">
+            {/* Left elements: Attachments & Screen grabbers */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                title="Attach Files"
+                disabled={!activeSessionId || streaming}
+                onClick={() => fileInputRef.current?.click()}
+                className="p-1 hover:bg-zinc-850 hover:text-zinc-200 border border-transparent hover:border-zinc-800 rounded text-zinc-400 cursor-pointer transition-all disabled:opacity-40"
+              >
+                <Plus size={12} />
+              </button>
+
+              <button
+                type="button"
+                title="Take Screenshot"
+                disabled={!activeSessionId || streaming}
+                onClick={handleScreenshotAttach}
+                className="p-1 hover:bg-zinc-850 hover:text-zinc-200 border border-transparent hover:border-zinc-800 rounded text-zinc-400 cursor-pointer transition-all disabled:opacity-40"
+              >
+                <Monitor size={12} />
+              </button>
+            </div>
+
+            {/* Right element: Send Submit button */}
+            <button
+              type="submit"
+              disabled={!activeSessionId || (!input.trim() && attachments.length === 0) || streaming || attachments.some(a => a.uploading)}
+              className="p-1 bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-850 text-white disabled:text-zinc-600 rounded flex items-center justify-center cursor-pointer transition-colors shadow shrink-0"
+            >
+              {streaming ? (
+                <div className="w-3 h-3 border border-white border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <Send size={11} />
+              )}
+            </button>
+          </div>
         </form>
       </div>
     </div>
